@@ -18,98 +18,36 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "English"
 
+; The user PATH is edited by PowerShell through the .NET registry API, never in
+; NSIS string variables. Those hold at most NSIS_MAX_STRLEN (1024) characters:
+; ReadRegStr returned "" for a longer PATH and the installer then replaced the
+; whole user PATH with $INSTDIR, and "$0;$INSTDIR" was cut at 1024 characters.
+; The script reads the raw value (%VAR% references stay unexpanded), adds or
+; removes only the exact $INSTDIR entry and keeps every other entry and its
+; order. $INSTDIR goes through an environment variable so a quote in the path
+; cannot break the script. If PowerShell fails, PATH is left as it was.
+!define PATH_PS `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference='Stop'; $$k=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $$d=$$env:NEXUS_INSTDIR.TrimEnd('\'); $$e=@(([string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)) -split ';' | Where-Object { $$_ }); $$r=@($$e | Where-Object { $$_.TrimEnd('\') -ine $$d });`
+
 Function AddToUserPath
-  ReadRegStr $0 HKCU "Environment" "Path"
-  StrCmp $0 "" emptyPath
-  ; Skip if already present
-  Push $0
-  Push "$INSTDIR"
-  Call StrStr
-  Pop $1
-  StrCmp $1 "" appendPath donePath
-emptyPath:
-  WriteRegExpandStr HKCU "Environment" "Path" "$INSTDIR"
-  Goto broadcast
-appendPath:
-  WriteRegExpandStr HKCU "Environment" "Path" "$0;$INSTDIR"
-broadcast:
+  System::Call 'Kernel32::SetEnvironmentVariable(t "NEXUS_INSTDIR", t "$INSTDIR")'
+  nsExec::ExecToLog `${PATH_PS} if ($$r.Count -eq $$e.Count) { $$k.SetValue('Path', (($$e + $$d) -join ';'), 'ExpandString') }"`
+  Pop $0
+  StrCmp $0 "0" pathAdded
+    DetailPrint "Could not add $INSTDIR to the user PATH ($0); PATH was left unchanged."
+    Return
+  pathAdded:
   SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
-donePath:
 FunctionEnd
 
 Function RemoveFromUserPath
-  ReadRegStr $0 HKCU "Environment" "Path"
-  StrCmp $0 "" doneRemove
-  Push $0
-  Push "$INSTDIR"
-  Call StrStr
-  Pop $1
-  StrCmp $1 "" doneRemove
-  StrCpy $2 "$INSTDIR;"
-  Push $0
-  Push $2
-  Call StrStr
-  Pop $1
-  StrCmp $1 "" tryTrailing
-  StrLen $3 $2
-  StrLen $4 $0
-  StrLen $5 $1
-  IntOp $6 $4 - $5
-  StrCpy $7 $0 $6
-  StrCpy $8 $1 "" $3
-  StrCpy $0 "$7$8"
-  Goto writePath
-tryTrailing:
-  StrCpy $2 ";$INSTDIR"
-  Push $0
-  Push $2
-  Call StrStr
-  Pop $1
-  StrCmp $1 "" exactPath
-  StrLen $3 $2
-  StrLen $4 $0
-  StrLen $5 $1
-  IntOp $6 $4 - $5
-  StrCpy $7 $0 $6
-  StrCpy $8 $1 "" $3
-  StrCpy $0 "$7$8"
-  Goto writePath
-exactPath:
-  StrCmp $0 "$INSTDIR" 0 doneRemove
-  StrCpy $0 ""
-writePath:
-  WriteRegExpandStr HKCU "Environment" "Path" "$0"
+  System::Call 'Kernel32::SetEnvironmentVariable(t "NEXUS_INSTDIR", t "$INSTDIR")'
+  nsExec::ExecToLog `${PATH_PS} if ($$r.Count -ne $$e.Count) { if ($$r.Count) { $$k.SetValue('Path', ($$r -join ';'), 'ExpandString') } else { $$k.DeleteValue('Path') } }"`
+  Pop $0
+  StrCmp $0 "0" pathRemoved
+    DetailPrint "Could not remove $INSTDIR from the user PATH ($0); PATH was left unchanged."
+    Return
+  pathRemoved:
   SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
-doneRemove:
-FunctionEnd
-
-; Simple substring search (Haystack on stack, Needle on stack)
-Function StrStr
-  Exch $R1 ; needle
-  Exch
-  Exch $R2 ; haystack
-  Push $R3
-  Push $R4
-  Push $R5
-  StrLen $R3 $R1
-  StrCpy $R4 0
-loop:
-  StrCpy $R5 $R2 $R3 $R4
-  StrCmp $R5 $R1 found
-  StrCmp $R5 "" notfound
-  IntOp $R4 $R4 + 1
-  Goto loop
-found:
-  StrCpy $R1 $R2 "" $R4
-  Goto done
-notfound:
-  StrCpy $R1 ""
-done:
-  Pop $R5
-  Pop $R4
-  Pop $R3
-  Pop $R2
-  Exch $R1
 FunctionEnd
 
 Section "IAPro Nexus" SecMain
